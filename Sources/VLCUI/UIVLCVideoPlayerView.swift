@@ -91,11 +91,24 @@ public class UIVLCVideoPlayerView: _PlatformView {
         // went dead mid-stream), the join can block for a very long time. Since
         // this view's deinit normally runs synchronously on the main thread (as
         // part of SwiftUI/UIKit tearing the view down), that would freeze the
-        // whole app. Handing the reference to a detached task defers the actual
-        // release to a background thread instead.
+        // whole app.
+        //
+        // VLCKit also dispatches internal state notifications to the main queue
+        // as GCD blocks that retain the player (via NSNotification.object). If a
+        // Task.detached releases the last Swift-held reference before those blocks
+        // are drained from the main queue, the final ObjC release (and therefore
+        // libvlc_media_player_destroy) fires on the main thread anyway — the same
+        // freeze. Fix: go through the main queue first so any already-queued VLCKit
+        // notification blocks have been released before we hand the player to
+        // background stop+destroy; then hop back to main once more after stop() to
+        // catch any notifications dispatched during teardown.
         let playerToRelease = currentMediaPlayer
-        Task.detached(priority: .userInitiated) {
-            playerToRelease?.stop()
+        DispatchQueue.main.async {
+            Task.detached(priority: .userInitiated) {
+                playerToRelease?.stop()
+                await MainActor.run { }  // drain notifications dispatched by stop()
+                // playerToRelease is released here, on a background thread
+            }
         }
     }
 
@@ -105,8 +118,11 @@ public class UIVLCVideoPlayerView: _PlatformView {
         // stalled — hand it off to release in the background instead.
         if let oldMediaPlayer = currentMediaPlayer {
             currentMediaPlayer = nil
-            Task.detached(priority: .userInitiated) {
-                oldMediaPlayer.stop()
+            DispatchQueue.main.async {
+                Task.detached(priority: .userInitiated) {
+                    oldMediaPlayer.stop()
+                    await MainActor.run { }
+                }
             }
         }
 
