@@ -84,47 +84,39 @@ public class UIVLCVideoPlayerView: _PlatformView {
     }
 
     deinit {
-        // Releasing the last strong reference to a VLCMediaPlayer synchronously
-        // triggers -[VLCMediaPlayer dealloc] -> libvlc_media_player_destroy(),
-        // which does a pthread_join waiting for libvlc's internal thread to exit.
-        // If that thread is stuck on a stalled network read (e.g. the connection
-        // went dead mid-stream), the join can block for a very long time. Since
-        // this view's deinit normally runs synchronously on the main thread (as
-        // part of SwiftUI/UIKit tearing the view down), that would freeze the
-        // whole app.
-        //
-        // VLCKit also dispatches internal state notifications to the main queue
-        // as GCD blocks that retain the player (via NSNotification.object). If a
-        // Task.detached releases the last Swift-held reference before those blocks
-        // are drained from the main queue, the final ObjC release (and therefore
-        // libvlc_media_player_destroy) fires on the main thread anyway — the same
-        // freeze. Fix: go through the main queue first so any already-queued VLCKit
-        // notification blocks have been released before we hand the player to
-        // background stop+destroy; then hop back to main once more after stop() to
-        // catch any notifications dispatched during teardown.
-        let playerToRelease = currentMediaPlayer
-        DispatchQueue.main.async {
-            Task.detached(priority: .userInitiated) {
-                playerToRelease?.stop()
-                await MainActor.run { }  // drain notifications dispatched by stop()
-                // playerToRelease is released here, on a background thread
+        Self.retire(currentMediaPlayer)
+    }
+
+    private static let retireQueue = DispatchQueue(
+        label: "vlcui.retire",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    // Whoever drops the last reference to a VLCMediaPlayer runs
+    // libvlc_media_player_destroy, which waits for libvlc's threads to exit and
+    // may never return (e.g. stuck flushing audio). On the main thread that is a
+    // 0x8BADF00D watchdog kill, so the last reference must be dropped here.
+    //
+    // GCD rather than a Task: a Task that ends with `await MainActor.run {}`
+    // can finish, and release its captures, on the main thread.
+    private static func retire(_ player: VLCMediaPlayer?) {
+        guard let player else { return }
+        retireQueue.async {
+            player.stop()
+            // stop() only requests the stop. Give VLCKit's notification blocks,
+            // which retain the player, time to reach the main queue.
+            retireQueue.asyncAfter(deadline: .now() + 2) {
+                // Waits behind any of those blocks still queued. Also drops the
+                // strong `drawable` reference, so that view is released on main.
+                DispatchQueue.main.sync { player.drawable = nil }
             }
         }
     }
 
     func setupVLCMediaPlayer(with newConfiguration: VLCVideoPlayer.Configuration) {
-        // Same reasoning as deinit above: don't let releasing the previous
-        // player block this (main-thread) call if its network connection is
-        // stalled — hand it off to release in the background instead.
-        if let oldMediaPlayer = currentMediaPlayer {
-            currentMediaPlayer = nil
-            DispatchQueue.main.async {
-                Task.detached(priority: .userInitiated) {
-                    oldMediaPlayer.stop()
-                    await MainActor.run { }
-                }
-            }
-        }
+        Self.retire(currentMediaPlayer)
+        currentMediaPlayer = nil
 
         let media = VLCMedia(url: newConfiguration.url)
         media.addOptions(newConfiguration.options)
