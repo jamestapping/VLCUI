@@ -416,12 +416,14 @@ extension UIVLCVideoPlayerView: VLCMediaPlayerDelegate {
         let playbackInformation = constructPlaybackInformation(player: player, media: player.media!)
 
         if !hasSetConfiguration {
+            // Set first: on VLCKit 4.0 setting the start time can call back
+            // into this method before it returns.
+            hasSetConfiguration = true
+
             setConfigurationValues(
                 with: player,
                 from: configuration
             )
-
-            hasSetConfiguration = true
         } else {
             onTicksUpdated(currentTicks.asInt, playbackInformation)
         }
