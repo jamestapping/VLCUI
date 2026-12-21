@@ -21,10 +21,9 @@ public extension VLCVideoPlayer {
         // case for several real states (e.g. 4.0's .playing, raw 2, would
         // land on .buffering here, raw 2) — map explicitly by name instead.
         // buffering/ended/esAdded have no equivalent in the new enum at
-        // all (buffering progress is now its own delegate callback,
-        // mediaPlayerBufferingChanged:, not a discrete state) and are kept
-        // here only so this doesn't become a source-breaking API change
-        // for anything else matching on them.
+        // all. UIVLCVideoPlayerView synthesizes `buffering` and `ended`;
+        // `esAdded` is kept only so this doesn't become a source-breaking
+        // API change for anything else matching on it.
         init(_ state: VLCMediaPlayerState) {
             switch state {
             case .nothingSpecial, .stopped, .stopping:

@@ -112,7 +112,10 @@ public class UIVLCVideoPlayerView: _PlatformView {
     private var hasSetConfiguration: Bool = false
     private var lastAspectFill: Float = 0
     private var lastPlayerTicks: Int32 = 0
-    private var lastPlayerState: VLCMediaPlayerState = .opening
+    private var lastPlayerState: VLCVideoPlayer.State = .opening
+    // VLCKit 4.0 has no `ended` state: reaching the end and being stopped
+    // both arrive as stopping/stopped. This tells them apart.
+    var stopRequested = false
 
     private var aspectFillScale: CGFloat {
         guard let currentMediaPlayer else { return 1 }
@@ -182,6 +185,8 @@ public class UIVLCVideoPlayerView: _PlatformView {
     // can finish, and release its captures, on the main thread.
     private static func retire(_ player: VLCMediaPlayer?) {
         guard let player else { return }
+        // Its stop must not be reported as the current player's state.
+        player.delegate = nil
         retireQueue.async {
             player.stop()
             // stop() only requests the stop. Give VLCKit's notification blocks,
@@ -242,6 +247,7 @@ public class UIVLCVideoPlayerView: _PlatformView {
         proxy?.mediaPlayer = newMediaPlayer
         lastPlayerTicks = 0
         lastPlayerState = .opening
+        stopRequested = false
 
         if newConfiguration.autoPlay {
             newMediaPlayer.play()
@@ -407,7 +413,9 @@ extension UIVLCVideoPlayerView: VLCMediaPlayerDelegate {
         }
 
         // Set playing state
+        // VLCKit 4.0 also reports time while paused.
         if lastPlayerState != .playing,
+           player.state == .playing,
            abs(currentTicks - lastPlayerTicks) >= 200
         {
             onStateUpdated(.playing, playbackInformation)
@@ -430,49 +438,59 @@ extension UIVLCVideoPlayerView: VLCMediaPlayerDelegate {
         }
     }
 
-    public func mediaPlayerStateChanged(_ aNotification: Notification) {
-        let player = aNotification.object as! VLCMediaPlayer
-        // Capture the state that actually triggered this notification
-        // before any possible thread hop below — not re-read live from
-        // `player` after a DispatchQueue.main.async defers execution.
-        // VLCKit 4.0 can fire this from its own background input thread,
-        // and by the time an async-dispatched block got around to reading
-        // player.state fresh, VLCKit could already have moved on to a
-        // DIFFERENT state (e.g. paused, immediately followed by something
-        // else) — silently applying that later, stale-relative-to-this-
-        // notification state instead of the one this call actually
-        // represents. Confirmed as the cause of the play/pause button's
-        // icon sometimes not flipping after pausing: the deferred block
-        // could read player.state as something other than .paused by the
-        // time it finally ran, and the guard below (now checked against
-        // the captured value) would then silently drop the update instead
-        // of ever reaching onStateUpdated(.paused, ...).
-        let newState = player.state
-        guard newState != .playing, newState != lastPlayerState else { return }
-
-        // Same background-thread risk as mediaPlayerTimeChanged above —
-        // VLCKit 4.0 can call this delegate method from its own internal
-        // input thread on a state transition, not only from main.
+    // VLCKit 4.0 passes the new state, not a Notification. A method with the old
+    // signature is never called.
+    public func mediaPlayerStateChanged(_ newState: VLCMediaPlayerState) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in
-                self?.applyStateChanged(newState, for: player)
+                self?.mediaPlayerStateChanged(newState)
             }
             return
         }
-        applyStateChanged(newState, for: player)
+
+        switch newState {
+        case .playing:
+            // Reported from mediaPlayerTimeChanged, once time is advancing.
+            return
+        case .stopping, .stopped:
+            if stopRequested {
+                publish(.stopped)
+            } else if lastPlayerState != .error, lastPlayerState != .ended {
+                // Stopping without having played anything is a failure.
+                publish(lastPlayerTicks > 0 ? .ended : .error)
+            }
+        default:
+            publish(VLCVideoPlayer.State(newState))
+        }
     }
 
-    private func applyStateChanged(_ newState: VLCMediaPlayerState, for player: VLCMediaPlayer) {
-        // Re-checked here (not just in mediaPlayerStateChanged above): by
-        // the time a dispatched block runs, some other path may already
-        // have applied this exact transition to lastPlayerState.
-        guard newState != lastPlayerState else { return }
+    // Buffering is no longer a player state in VLCKit 4.0.
+    public func mediaPlayerBufferingChanged(_ progress: Float) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.mediaPlayerBufferingChanged(progress)
+            }
+            return
+        }
 
-        let wrappedState = VLCVideoPlayer.State(newState)
-        let playbackInformation = constructPlaybackInformation(player: player, media: player.media!)
+        guard let player = currentMediaPlayer else { return }
 
-        onStateUpdated(wrappedState, playbackInformation)
+        if progress < 1 {
+            if lastPlayerState == .opening || lastPlayerState == .playing {
+                publish(.buffering)
+            }
+        } else if lastPlayerState == .buffering, player.state == .paused {
+            publish(.paused)
+        }
+    }
+
+    private func publish(_ newState: VLCVideoPlayer.State) {
+        guard newState != lastPlayerState,
+              let player = currentMediaPlayer,
+              let media = player.media else { return }
+
         lastPlayerState = newState
+        onStateUpdated(newState, constructPlaybackInformation(player: player, media: media))
 
         #if !os(macOS)
         proxy?.invalidatePictureInPicturePlaybackState()

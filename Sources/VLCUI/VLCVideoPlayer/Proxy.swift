@@ -52,6 +52,7 @@ public extension VLCVideoPlayer {
 
         /// Stop the current media.
         public func stop() {
+            videoPlayerView?.stopRequested = true
             mediaPlayer?.stop()
         }
 
