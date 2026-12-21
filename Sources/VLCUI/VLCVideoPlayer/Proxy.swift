@@ -16,16 +16,16 @@ public extension VLCVideoPlayer {
         weak var videoPlayerView: UIVLCVideoPlayerView?
 
         #if !os(macOS)
+        /// Called instead of playing or pausing directly when the user uses the
+        /// Picture in Picture controls. `true` means play.
+        public var onPictureInPicturePlaybackRequest: ((Bool) -> Void)?
+
         /// Set once (by `UIVLCVideoPlayerView.handlePictureInPictureReady`)
         /// after VLCKit itself decides PiP is actually usable for the
         /// current media — never assume it's non-nil, and never cache this
         /// across a `playNewMedia` call, since a new `VLCMediaPlayer` means
         /// VLCKit hands back a new controller (or none yet) once ready
         /// again.
-        /// Called instead of playing or pausing directly when the user uses the
-        /// Picture in Picture controls. `true` means play.
-        public var onPictureInPicturePlaybackRequest: ((Bool) -> Void)?
-
         var pictureInPictureController: VLCPictureInPictureWindowControlling? {
             didSet { isPictureInPictureAvailable = pictureInPictureController != nil }
         }
