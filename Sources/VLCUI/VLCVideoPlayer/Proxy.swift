@@ -22,6 +22,10 @@ public extension VLCVideoPlayer {
         /// across a `playNewMedia` call, since a new `VLCMediaPlayer` means
         /// VLCKit hands back a new controller (or none yet) once ready
         /// again.
+        /// Called instead of playing or pausing directly when the user uses the
+        /// Picture in Picture controls. `true` means play.
+        public var onPictureInPicturePlaybackRequest: ((Bool) -> Void)?
+
         var pictureInPictureController: VLCPictureInPictureWindowControlling? {
             didSet { isPictureInPictureAvailable = pictureInPictureController != nil }
         }
@@ -53,6 +57,12 @@ public extension VLCVideoPlayer {
         /// Stop the current media.
         public func stop() {
             videoPlayerView?.stopRequested = true
+            #if !os(macOS)
+            // Closes the PiP window along with the stream.
+            DispatchQueue.main.async { [weak self] in
+                self?.pictureInPictureController?.stopPictureInPicture()
+            }
+            #endif
             mediaPlayer?.stop()
         }
 

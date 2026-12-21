@@ -50,11 +50,25 @@ private final class VLCDrawableAdapter: NSObject, VLCDrawable, VLCPictureInPictu
     }
 
     func play() {
-        owner?.currentMediaPlayer?.play()
+        request(play: true)
     }
 
     func pause() {
-        owner?.currentMediaPlayer?.pause()
+        request(play: false)
+    }
+
+    // Let the app handle these if it wants to, so that it knows the user
+    // paused or resumed.
+    private func request(play: Bool) {
+        DispatchQueue.main.async { [weak owner] in
+            if let handler = owner?.proxy?.onPictureInPicturePlaybackRequest {
+                handler(play)
+            } else if play {
+                owner?.currentMediaPlayer?.play()
+            } else {
+                owner?.currentMediaPlayer?.pause()
+            }
+        }
     }
 
     func seek(by offset: Int64, completion: @escaping () -> Void) {
@@ -97,7 +111,7 @@ public class UIVLCVideoPlayerView: _PlatformView {
     #endif
 
     private var configuration: VLCVideoPlayer.Configuration
-    private var proxy: VLCVideoPlayer.Proxy?
+    fileprivate var proxy: VLCVideoPlayer.Proxy?
     private let onTicksUpdated: (Int, VLCVideoPlayer.PlaybackInformation) -> Void
     private let onStateUpdated: (VLCVideoPlayer.State, VLCVideoPlayer.PlaybackInformation) -> Void
     private let loggingInfo: (logger: VLCVideoPlayerLogger, level: VLCVideoPlayer.LoggingLevel)?
